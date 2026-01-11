@@ -1,0 +1,15 @@
+services:
+  ansible:
+    build: .
+    working_dir: /ansible
+    volumes:
+      - './:/ansible'
+      - '~/.ssh/server-key:/root/.ssh/server-key'
+    stdin_open: true
+    tty: true
+    command: '/bin/bash'
+#
+# docker compose run --rm ansible
+# To fix world writable directory warning
+# chmod o-w /ansible
+# ansible-playbook myplaybook.yaml

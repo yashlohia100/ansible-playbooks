@@ -1,0 +1,162 @@
+- name: Install dependencies
+  hosts: server
+  become: true
+  tasks:
+    - name: Install nodejs, git and nginx
+      ansible.builtin.dnf:
+        name:
+          - nodejs20
+          - git
+          - nginx
+          - certbot
+          - python3-certbot-nginx
+        update_cache: true
+
+- name: Setup node server
+  hosts: server
+  tasks:
+    - name: Clone git repository
+      ansible.builtin.git:
+        repo: 'https://github.com/yashlohia100/docker-nodejs-examples.git'
+        dest: ~/node_app
+        force: true # To discard node_modules in subsequent executions
+
+    - name: Install node dependencies
+      community.general.npm:
+        path: ~/node_app/01_node_app
+
+- name: Run node server in background
+  hosts: server
+  become: true
+  tasks:
+    - name: Create systemd service file
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/nodeapp.service
+        content: |
+          [Unit]
+          Description=My Node.js App
+          After=network.target
+
+          [Service]
+          Type=simple
+          User=ec2-user
+          WorkingDirectory=/home/ec2-user/node_app/01_node_app/
+          ExecStart=/usr/bin/node server.js
+          Restart=always
+          RestartSec=5
+          Environment=NODE_ENV=production
+          Environment=PORT=8000
+
+          # Optional but recommended
+          StandardOutput=syslog
+          StandardError=syslog
+          SyslogIdentifier=nodeapp
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: restart nodeapp
+
+    - name: Start and enable node service
+      ansible.builtin.systemd_service:
+        name: nodeapp
+        state: started
+        enabled: true
+        daemon_reload: true
+
+    - name: Verify service is running
+      ansible.builtin.systemd_service:
+        name: nodeapp
+      register: service_status
+
+    - name: Display service status
+      ansible.builtin.debug:
+        msg: 'Service is {{ service_status.status.ActiveState }}'
+
+    - name: Ensure app is running
+      ansible.builtin.shell:
+        cmd: ps aux | grep node
+      register: app_status
+
+    - name: Debug
+      ansible.builtin.debug:
+        msg: '{{ app_status.stdout_lines }}'
+
+  handlers:
+    - name: restart nodeapp
+      ansible.builtin.systemd_service:
+        name: nodeapp
+        state: restarted
+
+- name: Configure nginx reverse proxy
+  hosts: server
+  become: true
+  # vars:
+  #   domain_name: 'ip.nip.io'
+  vars_files:
+    - vars.yaml
+  tasks:
+    - name: Check if nginx config exists
+      ansible.builtin.stat:
+        path: /etc/nginx/conf.d/node-app.conf
+      register: nginx_config
+
+    - name: Create nginx config file
+      ansible.builtin.copy:
+        dest: /etc/nginx/conf.d/node-app.conf
+        content: |
+          server {
+              listen 80;
+              server_name {{ domain_name }};
+
+              location / {
+                  proxy_pass http://127.0.0.1:8000;
+                  proxy_http_version 1.1;
+
+                  proxy_set_header Upgrade $http_upgrade;
+                  proxy_set_header Connection 'upgrade';
+                  proxy_set_header Host $host;
+                  proxy_cache_bypass $http_upgrade;
+              }
+          }
+      when: not nginx_config.stat.exists
+      notify: restart nginx
+
+    - name: Enable and start nginx
+      ansible.builtin.systemd_service:
+        name: nginx
+        state: started
+        enabled: true
+
+  handlers:
+    - name: restart nginx
+      ansible.builtin.systemd_service:
+        name: nginx
+        state: restarted
+
+- name: Obtain SSL certificate using certbot
+  hosts: server
+  become: true
+  # vars:
+  #   domain_name: 'ip.nip.io'
+  #   email: 'ayushlohiaviii@gmail.com'
+  vars_files:
+    - vars.yaml
+  tasks:
+    - name: Run certbot
+      ansible.builtin.command: >
+        certbot --nginx
+        -d {{ domain_name }}
+        --non-interactive
+        --agree-tos
+        --email {{ email }}
+        --redirect
+      args:
+        creates: /etc/letsencrypt/live/{{ domain_name }}/fullchain.pem
+        # The creates argument makes the ansible.builtin.command module idempotent by checking if a file already exists before running the command.
+        # If file exists: task is skipped. If file doesn't exist: command runs normally
+
+    - name: Enable certbot timer
+      ansible.builtin.systemd_service:
+        name: certbot-renew.timer
+        state: started
+        enabled: true

@@ -1,0 +1,40 @@
+- name: Install dependencies
+  hosts: server
+  become: true
+  tasks:
+    - name: Install nodejs and git
+      ansible.builtin.dnf:
+        name:
+          - nodejs20
+          - git
+        update_cache: true
+
+- name: Run node server
+  hosts: server
+  tasks:
+    - name: Clone git repository
+      ansible.builtin.git:
+        repo: 'https://github.com/yashlohia100/docker-nodejs-examples.git'
+        dest: ~/node_app
+        force: true # To discard node_modules in subsequent executions
+
+    - name: Install node dependencies
+      community.general.npm:
+        path: ~/node_app/01_node_app
+
+    # This command is not idempotent, it will run every time the playbook executes
+    - name: Start node server
+      ansible.builtin.command:
+        chdir: ~/node_app/01_node_app
+        cmd: node server.js
+      async: 1000
+      poll: 0 # Ansible starts the task and immediately moves on
+
+    - name: Ensure app is running
+      ansible.builtin.shell:
+        cmd: ps aux | grep node
+      register: app_status
+
+    - name: Debug
+      ansible.builtin.debug:
+        msg: '{{ app_status.stdout_lines }}'
